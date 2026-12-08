@@ -19,6 +19,24 @@ let
     tmk = "tmux kill-server";
     llms = "llama-server -c 131072 -ngl 99 --reasoning-budget 32768";
   };
+
+  # ~/.zshrc is deliberately kept as an ordinary file that home-manager does
+  # not manage, so changes made outside this dotfiles logic (e.g. a tool
+  # appending a PATH line) survive switches. The activation step below
+  # creates it when missing and otherwise only ensures it sources:
+  #   - ~/.zshrc.hm    : home-manager generated config (programs.zsh
+  #                      initContent), refreshed on every switch
+  #   - ~/.zshrc.local : symlink to home/dotfiles/.zshrc from this repo
+  zshrcWrapper = pkgs.writeText "zshrc" ''
+    # ~/.zshrc -- ordinary file on purpose; do not turn into a symlink.
+    # The real configuration is sourced from the files below.
+    [[ -f "$HOME/.zshrc.hm" ]] && source "$HOME/.zshrc.hm"
+    [[ -f "$HOME/.zshrc.local" ]] && source "$HOME/.zshrc.local"
+  '';
+
+  # The content home-manager would have placed in ~/.zshrc: the zsh module
+  # assigns home.file."<homeDirectory>/.zshrc".text = cfg.initContent.
+  hmZshrc = pkgs.writeText "zshrc.hm" config.programs.zsh.initContent;
 in {
   programs.keychain = {
     enable = true;
@@ -84,8 +102,44 @@ in {
       if [ -f /etc/arch-release ]; then
         path=(/usr/local/bin /usr/bin /bin $path)
       fi
-      ${lib.fileContents ./dotfiles/.zshrc}
       ${lib.fileContents ./dotfiles/zsh-functions.zsh}
     '';
   };
+
+  # Repo-managed zshrc fragment, materialized as a symlink.
+  home.file.".zshrc.local".source = ./dotfiles/.zshrc;
+
+  # Take ~/.zshrc out of home-manager's management entirely: the zsh module
+  # would otherwise symlink it into the read-only Nix store on every switch.
+  # The activation below owns it from here on. The key must match the one
+  # the zsh module uses ("<homeDirectory>/.zshrc") for the merge to apply.
+  home.file."${config.home.homeDirectory}/.zshrc".enable = false;
+
+  # Keep ~/.zshrc.hm in sync and make sure ~/.zshrc exists as an ordinary
+  # file that sources it and ~/.zshrc.local. An existing ~/.zshrc is never
+  # overwritten: its content is preserved and the source lines are only
+  # prepended when missing.
+  home.activation.zshrcEnsure = lib.hm.dag.entryAfter [ "linkGeneration" ] ''
+    dest="$HOME/.zshrc"
+
+    # Refresh the home-manager generated fragment.
+    run rm -f "$HOME/.zshrc.hm"
+    run cp "${hmZshrc}" "$HOME/.zshrc.hm"
+    run chmod 0644 "$HOME/.zshrc.hm"
+
+    if [ -L "$dest" ] || [ ! -e "$dest" ]; then
+      # Missing, or a leftover symlink: install the wrapper.
+      run rm -f "$dest"
+      run cp "${zshrcWrapper}" "$dest"
+      run chmod 0644 "$dest"
+    elif ! grep -qF 'source "$HOME/.zshrc.hm"' "$dest"; then
+      # Ordinary file maintained outside this dotfiles logic: keep its
+      # content intact and only add the source lines when missing.
+      tmp="$(mktemp)"
+      cat "${zshrcWrapper}" "$dest" > "$tmp"
+      run cp "$tmp" "$dest"
+      run rm -f "$tmp"
+      run chmod 0644 "$dest"
+    fi
+  '';
 }
